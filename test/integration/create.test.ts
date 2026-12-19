@@ -206,7 +206,7 @@ describe('asena create scaffold passes its own checks', () => {
     it(
       `${adapter} with default options: default install, generators, lint, format:check (bun fmt), typecheck and doctor exit 0 on TypeScript 7, without Prettier`,
       async () => {
-        const preference: InstallPreference = { adapter, logger: true, eslint: true, format: true };
+        const preference: InstallPreference = { adapter, logger: true };
         const { root, dir } = await scaffold(adapter, [], preference);
 
         try {
@@ -232,10 +232,10 @@ describe('asena create scaffold passes its own checks', () => {
   }
 
   it(
-    'hono with --no-eslint --no-format: default install, generators, typecheck and doctor exit 0 on TypeScript 7, without Prettier',
+    'hono with --no-lint --no-format: default install, generators, typecheck and doctor exit 0 on TypeScript 7, without Prettier',
     async () => {
-      const preference: InstallPreference = { adapter: 'hono', logger: true, eslint: false, format: false };
-      const { root, dir } = await scaffold('hono', ['--no-eslint', '--no-format'], preference);
+      const preference: InstallPreference = { adapter: 'hono', logger: true };
+      const { root, dir } = await scaffold('hono', ['--no-lint', '--no-format'], preference);
 
       try {
         const failures = [
