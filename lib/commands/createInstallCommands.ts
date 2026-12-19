@@ -1,14 +1,8 @@
-import {
-  ESLINT_INSTALLATIONS,
-  ESLINT_WITH_FORMAT_INSTALLATIONS,
-  FRAMEWORK_PACKAGES,
-  TYPESCRIPT_DEV_DEPENDENCIES,
-  TYPESCRIPT_WITH_ESLINT_DEV_DEPENDENCIES,
-} from '../constants';
+import { FRAMEWORK_PACKAGES, TYPESCRIPT_DEV_DEPENDENCIES } from '../constants';
 import { getAdapterInstallPackages } from '../helpers';
 import type { ProjectSetupOptions } from '../types/create';
 
-type InstallOptions = Pick<ProjectSetupOptions, 'adapter' | 'logger' | 'eslint' | 'format'>;
+type InstallOptions = Pick<ProjectSetupOptions, 'adapter' | 'logger'>;
 
 // A package without a version is installed unpinned: `latest` in package.json.
 interface InstallPackage {
@@ -32,16 +26,7 @@ export const installSelection = (options: InstallOptions): InstallSelection => {
 
   if (options.logger) dependencies.push(...unpinned(['@asenajs/asena-logger']));
 
-  const devDependencies = [
-    ...unpinned(['@types/bun']),
-    ...pinned(options.eslint ? TYPESCRIPT_WITH_ESLINT_DEV_DEPENDENCIES : TYPESCRIPT_DEV_DEPENDENCIES),
-  ];
-
-  if (options.eslint) {
-    devDependencies.push(...unpinned(ESLINT_INSTALLATIONS));
-
-    if (options.format) devDependencies.push(...unpinned(ESLINT_WITH_FORMAT_INSTALLATIONS));
-  }
+  const devDependencies = [...unpinned(['@types/bun']), ...pinned(TYPESCRIPT_DEV_DEPENDENCIES)];
 
   return { dependencies, devDependencies };
 };

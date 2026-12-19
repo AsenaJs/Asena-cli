@@ -4,7 +4,9 @@ import path from 'node:path';
 import { describe, expect, it, spyOn } from 'bun:test';
 import inquirer from 'inquirer';
 import { Create } from '../../lib/commands/Create';
-import { BUNFIG_FMT } from '../../lib/constants/create';
+import { BUNFIG_FMT, BUNFIG_LINT } from '../../lib/constants/create';
+
+const EXPECTED_LINT = (Bun.TOML.parse(BUNFIG_LINT) as { lint: Record<string, unknown> }).lint;
 
 const CLI = path.resolve(import.meta.dir, '../../bin/asena.ts');
 
@@ -107,45 +109,47 @@ const createProject = (
   env?: Record<string, string | undefined>,
 ) => runCreate(['--adapter', 'hono', ...flags], existing, env);
 
-const prettierEntries = (names: string[]) => names.filter((name) => name.includes('prettier'));
+const toolEntries = (names: string[]) => names.filter((name) => /eslint|prettier/.test(name));
 
 describe('asena create formatting setup', () => {
-  it('formats with bun fmt by default: a [fmt] table in bunfig.toml, bun fmt scripts and no Prettier', async () => {
+  it('lints and formats with bun by default: [fmt] and [lint] in bunfig.toml, bun scripts and no ESLint/Prettier', async () => {
     const { exitCode, stderr, files, formatCheck } = await createProject([]);
 
     expect(exitCode).toBe(0);
     expect(stderr).not.toContain('Create failed');
-    expect(prettierEntries(Object.keys(files))).toEqual([]);
-    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT });
+    expect(toolEntries(Object.keys(files))).toEqual([]);
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT, lint: EXPECTED_LINT });
 
     const { scripts, devDependencies } = JSON.parse(files['package.json'] ?? '{}');
 
     expect(scripts).toMatchObject({
+      lint: 'bun lint --no-script',
+      'lint:fix': 'bun lint --no-script --fix',
       format: 'bun fmt --no-config',
       'format:check': 'bun fmt --check --no-config',
+      typecheck: 'bun check --no-script -p tsconfig.json',
       check: 'bun run lint && bun run format:check',
       'check:fix': 'bun run lint:fix && bun run format',
     });
     expect(scripts.fmt).toBeUndefined();
-    expect(prettierEntries(Object.keys(devDependencies))).toEqual(['eslint-config-prettier']);
-    expect(files['eslint.config.cjs']).toContain("require('eslint-config-prettier')");
+    expect(toolEntries(Object.keys(devDependencies))).toEqual([]);
     expect(formatCheck).toMatchObject({ exitCode: 0 });
   });
 
-  it('sets up no formatting with --no-format', async () => {
+  it('sets up no formatting with --no-format, keeping [lint] in bunfig.toml', async () => {
     const { exitCode, files } = await createProject(['--no-format']);
 
     expect(exitCode).toBe(0);
-    expect(files['bunfig.toml']).toBeUndefined();
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ lint: EXPECTED_LINT });
 
     const { scripts, devDependencies } = JSON.parse(files['package.json'] ?? '{}');
 
     expect(Object.keys(scripts).filter((name) => /^(format|check)/.test(name))).toEqual([]);
-    expect(prettierEntries([...Object.keys(devDependencies), ...Object.keys(files)])).toEqual([]);
-    expect(files['eslint.config.cjs']).not.toContain('prettier');
+    expect(scripts.lint).toBe('bun lint --no-script');
+    expect(toolEntries([...Object.keys(devDependencies), ...Object.keys(files)])).toEqual([]);
   });
 
-  it('writes the [fmt] table into a blank bunfig.toml without running bun fmt', async () => {
+  it('writes [fmt] and [lint] into a blank bunfig.toml without running bun fmt', async () => {
     const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'asena-no-bun-fmt-'));
     // A bun without fmt, as before Bun 1.4.4, that hands every other command to this one.
     const bunWithoutFmt = `#!/bin/sh\n[ "$1" = fmt ] && exit 1\nexec '${process.execPath}' "$@"\n`;
@@ -157,20 +161,24 @@ describe('asena create formatting setup', () => {
       const { exitCode, files, formatCheck } = await createProject([], { 'bunfig.toml': ' \n\t\n' }, env);
 
       expect(exitCode).toBe(0);
-      expect(files['bunfig.toml']).toBe(BUNFIG_FMT);
+      expect(files['bunfig.toml']).toBe(`${BUNFIG_FMT}\n${BUNFIG_LINT}`);
       expect(formatCheck).toMatchObject({ exitCode: 0 });
     } finally {
       fs.rmSync(bin, { recursive: true, force: true });
     }
   });
 
-  it('adds the [fmt] table to a bunfig.toml that is already there and keeps what it holds', async () => {
+  it('adds [fmt] and [lint] to a bunfig.toml that is already there and keeps what it holds', async () => {
     const existing = '[install]\nexact = true\n';
     const { exitCode, files, formatCheck } = await createProject([], { 'bunfig.toml': existing });
 
     expect(exitCode).toBe(0);
     expect(files['bunfig.toml']?.startsWith(existing)).toBe(true);
-    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ install: { exact: true }, fmt: EXPECTED_FMT });
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({
+      install: { exact: true },
+      fmt: EXPECTED_FMT,
+      lint: EXPECTED_LINT,
+    });
     expect(formatCheck).toMatchObject({ exitCode: 0 });
   });
 
@@ -180,7 +188,11 @@ describe('asena create formatting setup', () => {
 
     expect(exitCode).toBe(0);
     expect(files['bunfig.toml']).toStartWith('# install settings\n[install]\nexact = true\n\n[fmt]\n');
-    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ install: { exact: true }, fmt: EXPECTED_FMT });
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({
+      install: { exact: true },
+      fmt: EXPECTED_FMT,
+      lint: EXPECTED_LINT,
+    });
     expect(formatCheck).toMatchObject({ exitCode: 0 });
   });
 
@@ -231,7 +243,11 @@ describe('asena create formatting setup', () => {
     const { exitCode, stderr, files, formatCheck } = await createProject([], { 'bunfig.toml': existing });
 
     expect(exitCode).toBe(0);
-    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ install: { exact: true }, fmt: EXPECTED_FMT });
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({
+      install: { exact: true },
+      fmt: EXPECTED_FMT,
+      lint: EXPECTED_LINT,
+    });
     expect(files['bunfig.toml']).toContain('# wide lines\nprintWidth = 120\n');
     expect(stderr).not.toContain('[fmt]');
     expect(formatCheck).toMatchObject({ exitCode: 0 });
@@ -244,6 +260,7 @@ describe('asena create formatting setup', () => {
     expect(exitCode).toBe(0);
     expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({
       fmt: { ...EXPECTED_FMT, printWidth: 80, singleQuote: false },
+      lint: EXPECTED_LINT,
     });
     expect(stderr).toContain(
       'bunfig.toml keeps what its [fmt] table sets for printWidth, singleQuote (asena create sets printWidth = 120, ' +
@@ -261,7 +278,7 @@ describe('asena create formatting setup', () => {
 
       expect(exitCode).toBe(0);
       expect(files['bunfig.toml']).toStartWith(`${header}\n`);
-      expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT });
+      expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT, lint: EXPECTED_LINT });
       expect(formatCheck).toMatchObject({ exitCode: 0 });
     });
   }
@@ -272,10 +289,26 @@ describe('asena create formatting setup', () => {
       const { exitCode, files, formatCheck } = await createProject([], { 'bunfig.toml': existing });
 
       expect(exitCode).toBe(0);
-      expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ x: '[fmt]\n', fmt: EXPECTED_FMT });
+      expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({
+        x: '[fmt]\n',
+        fmt: EXPECTED_FMT,
+        lint: EXPECTED_LINT,
+      });
       expect(formatCheck).toMatchObject({ exitCode: 0 });
     });
   }
+
+  it('keeps an existing [lint] table in bunfig.toml', async () => {
+    const existing = '[lint]\nignorePatterns = ["/generated/"]\n';
+    const { exitCode, files, formatCheck } = await createProject([], { 'bunfig.toml': existing });
+
+    expect(exitCode).toBe(0);
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({
+      fmt: EXPECTED_FMT,
+      lint: { ignorePatterns: ['/generated/'] },
+    });
+    expect(formatCheck).toMatchObject({ exitCode: 0 });
+  });
 
   it('accepts a fmt table without a [fmt] header that already sets every key, and formats the file', async () => {
     const keys = Object.entries(EXPECTED_FMT).map(([key, value]) => `${key} = ${JSON.stringify(value)}`);
@@ -286,7 +319,7 @@ describe('asena create formatting setup', () => {
     expect(exitCode).toBe(0);
     expect(stderr).not.toContain('[fmt]');
     expect(files['bunfig.toml']).toStartWith('fmt = { printWidth = 120, ');
-    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT });
+    expect(Bun.TOML.parse(files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT, lint: EXPECTED_LINT });
     expect(formatCheck).toMatchObject({ exitCode: 0 });
   });
 
@@ -309,25 +342,26 @@ describe('asena create formatting setup', () => {
     expect(files).toEqual({ 'bunfig.toml': '[fmt\n' });
   });
 
-  it('asks "Set up formatting (bun fmt)?", yes by default, and keeps the answer', async () => {
+  it('asks "Set up lint & format (bun)?", yes by default, and sets both lint and format', async () => {
     type Question = { name: string; [key: string]: unknown };
     let asked: Question[] = [];
     const prompt = spyOn(inquirer, 'prompt').mockImplementation((async (questions: Question[]) => {
       asked = questions;
 
-      return { adapter: 'hono', logger: true, eslint: true, format: false };
+      return { adapter: 'hono', logger: true, lintAndFormat: false };
     }) as unknown as typeof inquirer.prompt);
 
     try {
       const preference = await (new Create() as any).askQuestions(false, {}, 'app');
 
-      expect(asked.find((question) => question.name === 'format')).toEqual({
+      expect(asked.find((question) => question.name === 'lintAndFormat')).toEqual({
         type: 'confirm',
-        name: 'format',
-        message: 'Set up formatting (bun fmt)?',
+        name: 'lintAndFormat',
+        message: 'Set up lint & format (bun)?',
         default: true,
       });
-      expect(prettierEntries(asked.map((question) => question.name))).toEqual([]);
+      expect(toolEntries(asked.map((question) => question.name))).toEqual([]);
+      expect(preference.lint).toBe(false);
       expect(preference.format).toBe(false);
     } finally {
       prompt.mockRestore();
@@ -350,6 +384,8 @@ describe('asena create formatting flags', () => {
 
   const PRETTIER_WARNING = '--prettier is deprecated, use --format (formatting is done by bun fmt)';
   const NO_PRETTIER_WARNING = '--no-prettier is deprecated, use --no-format (formatting is done by bun fmt)';
+  const ESLINT_WARNING = '--eslint is deprecated, use --lint (linting is done by bun lint)';
+  const NO_ESLINT_WARNING = '--no-eslint is deprecated, use --no-lint (linting is done by bun lint)';
 
   it('--format and --no-format set formatting up or not, without a warning', async () => {
     const on = await createOnce(['--format']);
@@ -357,11 +393,70 @@ describe('asena create formatting flags', () => {
 
     expect([on.exitCode, off.exitCode]).toEqual([0, 0]);
     expect([...warnings(on), ...warnings(off)]).toEqual([]);
-    expect(on.files['bunfig.toml']).toBeDefined();
+    expect(Bun.TOML.parse(on.files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT, lint: EXPECTED_LINT });
     expect(JSON.parse(on.files['package.json'] ?? '{}').scripts.format).toBe('bun fmt --no-config');
-    expect(off.files['bunfig.toml']).toBeUndefined();
+    expect(Bun.TOML.parse(off.files['bunfig.toml'] ?? '')).toEqual({ lint: EXPECTED_LINT });
     expect(JSON.parse(off.files['package.json'] ?? '{}').scripts.format).toBeUndefined();
   });
+
+  it('--lint and --no-lint set linting up or not, without a warning', async () => {
+    const on = await createOnce(['--lint']);
+    const off = await createOnce(['--no-lint']);
+
+    expect([on.exitCode, off.exitCode]).toEqual([0, 0]);
+    expect([...warnings(on), ...warnings(off)]).toEqual([]);
+    expect(Bun.TOML.parse(on.files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT, lint: EXPECTED_LINT });
+    expect(JSON.parse(on.files['package.json'] ?? '{}').scripts.lint).toBe('bun lint --no-script');
+    expect(Bun.TOML.parse(off.files['bunfig.toml'] ?? '')).toEqual({ fmt: EXPECTED_FMT });
+    expect(JSON.parse(off.files['package.json'] ?? '{}').scripts.lint).toBeUndefined();
+  });
+
+  it('omits bunfig.toml when both --no-lint and --no-format are passed', async () => {
+    const off = await createOnce(['--no-lint', '--no-format']);
+
+    expect(off.exitCode).toBe(0);
+    expect(off.files['bunfig.toml']).toBeUndefined();
+  });
+
+  it('--eslint prints one deprecation warning and does what --lint does', async () => {
+    const run = await createOnce(['--eslint']);
+
+    expect(run.exitCode).toBe(0);
+    expect(warnings(run)).toEqual([ESLINT_WARNING]);
+    expect(run.files).toEqual((await createOnce(['--lint'])).files);
+  });
+
+  it('--no-eslint prints one deprecation warning and does what --no-lint does', async () => {
+    const run = await createOnce(['--no-eslint']);
+
+    expect(run.exitCode).toBe(0);
+    expect(warnings(run)).toEqual([NO_ESLINT_WARNING]);
+    expect(run.files).toEqual((await createOnce(['--no-lint'])).files);
+  });
+
+  it('accepts --lint with --eslint and --no-lint with --no-eslint', async () => {
+    const on = await createOnce(['--lint', '--eslint']);
+    const off = await createOnce(['--no-eslint', '--no-lint']);
+
+    expect([on.exitCode, off.exitCode]).toEqual([0, 0]);
+    expect([warnings(on), warnings(off)]).toEqual([[ESLINT_WARNING], [NO_ESLINT_WARNING]]);
+    expect(on.files).toEqual((await createOnce(['--lint'])).files);
+    expect(off.files).toEqual((await createOnce(['--no-lint'])).files);
+  });
+
+  for (const flags of [
+    ['--lint', '--no-eslint'],
+    ['--eslint', '--no-lint'],
+  ]) {
+    it(`fails with exit code 1 and writes nothing when ${flags.join(' and ')} disagree`, async () => {
+      const run = await createOnce(flags);
+      const [lint, alias] = flags[0] === '--lint' ? flags : [flags[1], flags[0]];
+
+      expect(run.exitCode).toBe(1);
+      expect(run.stderr).toContain(`error: ${lint} and ${alias} disagree`);
+      expect(run.files).toEqual({});
+    });
+  }
 
   it('sets formatting up when neither flag is passed', async () => {
     const neither = await createOnce([]);

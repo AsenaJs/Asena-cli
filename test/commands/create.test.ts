@@ -61,18 +61,16 @@ describe('Create command CLI arguments', () => {
     expect(noLoggerOption).toBeDefined();
   });
 
-  it('should have eslint options', () => {
+  it('should have lint options and keep the eslint options as deprecated aliases', () => {
     const create = new Create();
     const command = create.command();
 
     const options = command.options;
 
-    const eslintOption = options.find((opt) => opt.long === '--eslint');
-    const noEslintOption = options.find((opt) => opt.long === '--no-eslint');
-
-    expect(eslintOption).toBeDefined();
-
-    expect(noEslintOption).toBeDefined();
+    expect(options.find((opt) => opt.long === '--lint')?.description).toContain('bun lint');
+    expect(options.find((opt) => opt.long === '--no-lint')).toBeDefined();
+    expect(options.find((opt) => opt.long === '--eslint')?.description).toBe('Deprecated, use --lint');
+    expect(options.find((opt) => opt.long === '--no-eslint')?.description).toBe('Deprecated, use --no-lint');
   });
 
   it('should have format options and keep the prettier options as deprecated aliases', () => {
@@ -108,6 +106,8 @@ describe('Create command CLI arguments', () => {
       '--adapter',
       '--logger',
       '--no-logger',
+      '--lint',
+      '--no-lint',
       '--eslint',
       '--no-eslint',
       '--format',
@@ -159,16 +159,16 @@ describe('Create command package.json generation', () => {
     expect(packageJson.scripts['start:prod']).toBe('bun run dist/index.asena.js');
   });
 
-  it('should include eslint scripts when eslint is enabled', async () => {
+  it('should include bun lint scripts when lint is enabled', async () => {
     const create = new Create();
     const projectPath = tempDir;
 
-    // Set preference to include eslint
+    // Set preference to include lint
     (create as any).preference = {
       projectName: 'TestProject',
       adapter: 'hono',
       logger: false,
-      eslint: true,
+      lint: true,
       format: false,
     };
 
@@ -178,9 +178,9 @@ describe('Create command package.json generation', () => {
     const packageJsonContent = await Bun.file(packageJsonPath).text();
     const packageJson = JSON.parse(packageJsonContent);
 
-    // Verify eslint scripts exist
-    expect(packageJson.scripts.lint).toBe('eslint .');
-    expect(packageJson.scripts['lint:fix']).toBe('eslint . --fix');
+    // Verify bun lint scripts exist with --no-script
+    expect(packageJson.scripts.lint).toBe('bun lint --no-script');
+    expect(packageJson.scripts['lint:fix']).toBe('bun lint --no-script --fix');
   });
 
   it('should include bun fmt scripts when formatting is enabled', async () => {
@@ -191,7 +191,7 @@ describe('Create command package.json generation', () => {
       projectName: 'TestProject',
       adapter: 'hono',
       logger: false,
-      eslint: false,
+      lint: false,
       format: true,
     };
 
@@ -207,7 +207,7 @@ describe('Create command package.json generation', () => {
     expect(packageJson.scripts.fmt).toBeUndefined();
   });
 
-  it('should include combined check scripts when both eslint and formatting are enabled', async () => {
+  it('should include combined check scripts when both lint and formatting are enabled', async () => {
     const create = new Create();
     const projectPath = tempDir;
 
@@ -215,7 +215,7 @@ describe('Create command package.json generation', () => {
       projectName: 'TestProject',
       adapter: 'hono',
       logger: false,
-      eslint: true,
+      lint: true,
       format: true,
     };
 
@@ -226,24 +226,24 @@ describe('Create command package.json generation', () => {
     const packageJson = JSON.parse(packageJsonContent);
 
     // Verify all scripts exist
-    expect(packageJson.scripts.lint).toBe('eslint .');
-    expect(packageJson.scripts['lint:fix']).toBe('eslint . --fix');
+    expect(packageJson.scripts.lint).toBe('bun lint --no-script');
+    expect(packageJson.scripts['lint:fix']).toBe('bun lint --no-script --fix');
     expect(packageJson.scripts.format).toBe('bun fmt --no-config');
     expect(packageJson.scripts['format:check']).toBe('bun fmt --check --no-config');
     expect(packageJson.scripts.check).toBe('bun run lint && bun run format:check');
     expect(packageJson.scripts['check:fix']).toBe('bun run lint:fix && bun run format');
   });
 
-  it('should not include eslint/format scripts when disabled', async () => {
+  it('should not include lint/format scripts when disabled', async () => {
     const create = new Create();
     const projectPath = tempDir;
 
-    // Set preference to exclude both eslint and formatting
+    // Set preference to exclude both lint and formatting
     (create as any).preference = {
       projectName: 'TestProject',
       adapter: 'hono',
       logger: false,
-      eslint: false,
+      lint: false,
       format: false,
     };
 
@@ -253,7 +253,7 @@ describe('Create command package.json generation', () => {
     const packageJsonContent = await Bun.file(packageJsonPath).text();
     const packageJson = JSON.parse(packageJsonContent);
 
-    // Verify eslint/format scripts do NOT exist
+    // Verify lint/format scripts do NOT exist
     expect(packageJson.scripts.lint).toBeUndefined();
     expect(packageJson.scripts['lint:fix']).toBeUndefined();
     expect(packageJson.scripts.format).toBeUndefined();
@@ -302,7 +302,7 @@ describe('Create command package.json generation', () => {
       projectName: 'TestProject',
       adapter: 'hono',
       logger: true,
-      eslint: true,
+      lint: true,
       format: true,
     };
 
@@ -329,16 +329,14 @@ describe('Create command package.json generation', () => {
       expect(packageJson.dependencies[pkg]).toBe('latest');
     }
 
-    // Should have devDependencies
+    // Should have devDependencies without any ESLint or Prettier packages
     expect(packageJson.devDependencies).toBeDefined();
     expect(packageJson.devDependencies['@types/bun']).toBe('latest');
-    // With ESLint the TS 7 compiler rides on `@typescript/native`; `typescript` keeps the TS 6 API that
-    // typescript-eslint loads. See TYPESCRIPT_WITH_ESLINT_DEV_DEPENDENCIES.
-    expect(packageJson.devDependencies['typescript']).toBe('npm:@typescript/typescript6@^6.0.2');
-    expect(packageJson.devDependencies['@typescript/native']).toBe('npm:typescript@^7.0.2');
+    expect(packageJson.devDependencies['typescript']).toBe('^7.0.2');
+    expect(packageJson.devDependencies['@typescript/native']).toBeUndefined();
     expect(packageJson.devDependencies['@asenajs/asena-cli']).toBe('latest');
-    expect(packageJson.devDependencies['eslint']).toBe('latest');
-    expect(packageJson.devDependencies['eslint-config-prettier']).toBe('latest');
+    expect(packageJson.devDependencies['eslint']).toBeUndefined();
+    expect(packageJson.devDependencies['eslint-config-prettier']).toBeUndefined();
     expect(packageJson.devDependencies['prettier']).toBeUndefined();
   });
 
@@ -364,7 +362,7 @@ describe('Create command package.json generation', () => {
       projectName: 'TestProject',
       adapter: 'ergenecore',
       logger: false,
-      eslint: false,
+      lint: false,
       format: false,
     };
 
@@ -394,7 +392,7 @@ describe('Create command package.json generation', () => {
         projectName: 'TestProject',
         adapter,
         logger: false,
-        eslint: false,
+        lint: false,
         format: false,
       };
 
@@ -417,14 +415,14 @@ describe('Create command package.json generation', () => {
     expect(compilerOptions.types).toEqual(['bun']);
   });
 
-  it('adds a typecheck script to every scaffold', async () => {
+  it('adds a bun check typecheck script to every scaffold', async () => {
     const create = new Create();
 
     (create as any).preference = {
       projectName: 'TestProject',
       adapter: 'hono',
       logger: false,
-      eslint: false,
+      lint: false,
       format: false,
     };
 
@@ -432,27 +430,21 @@ describe('Create command package.json generation', () => {
 
     const packageJson = JSON.parse(await Bun.file(join(tempDir, 'package.json')).text());
 
-    expect(packageJson.scripts.typecheck).toBe('tsc --noEmit');
+    expect(packageJson.scripts.typecheck).toBe('bun check --no-script -p tsconfig.json');
   });
 
-  it('installs plain TypeScript 7 without ESLint, and the side-by-side layout with it', async () => {
+  it('installs plain TypeScript 7 whether lint is enabled or disabled', async () => {
     const create = new Create();
     const base = { projectName: 'TestProject', adapter: 'hono', logger: false, format: false } as const;
 
-    (create as any).preference = { ...base, eslint: false };
-    await (create as any).createPackageJson(tempDir, true);
+    for (const lint of [false, true]) {
+      (create as any).preference = { ...base, lint };
+      await (create as any).createPackageJson(tempDir, true);
 
-    const withoutEslint = JSON.parse(await Bun.file(join(tempDir, 'package.json')).text()).devDependencies;
+      const devDependencies = JSON.parse(await Bun.file(join(tempDir, 'package.json')).text()).devDependencies;
 
-    expect(withoutEslint['typescript']).toBe('^7.0.2');
-    expect(withoutEslint['@typescript/native']).toBeUndefined();
-
-    (create as any).preference = { ...base, eslint: true };
-    await (create as any).createPackageJson(tempDir, true);
-
-    const withEslint = JSON.parse(await Bun.file(join(tempDir, 'package.json')).text()).devDependencies;
-
-    expect(withEslint['typescript']).toBe('npm:@typescript/typescript6@^6.0.2');
-    expect(withEslint['@typescript/native']).toBe('npm:typescript@^7.0.2');
+      expect(devDependencies['typescript']).toBe('^7.0.2');
+      expect(devDependencies['@typescript/native']).toBeUndefined();
+    }
   });
 });

@@ -5,7 +5,7 @@ import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora, { type Ora } from 'ora';
 import { AsenaLoggerCreator, AsenaServerHandler, ControllerHandler, ImportHandler } from '../codeBuilder';
-import { BUNFIG_FMT, GITIGNORE, TSCONFIG } from '../constants';
+import { BUNFIG_FMT, BUNFIG_LINT, GITIGNORE, TSCONFIG } from '../constants';
 import { getAdapterFunctionName, getControllerImports, getRootImports } from '../helpers';
 import { ImportType } from '../types';
 import { runningCliVersion } from './cliInstall';
@@ -42,7 +42,7 @@ export class Create implements BaseCommand {
     projectName: 'AsenaProject',
     adapter: 'hono',
     logger: true,
-    eslint: true,
+    lint: true,
     format: true,
   };
 
@@ -53,22 +53,45 @@ export class Create implements BaseCommand {
       .option('--adapter <adapter>', 'Adapter to use (hono or ergenecore)')
       .option('--logger', 'Setup default asena logger')
       .option('--no-logger', 'Skip asena logger setup')
-      .option('--eslint', 'Setup ESLint')
-      .option('--no-eslint', 'Skip ESLint setup')
+      .option('--lint', 'Set up linting with bun lint')
+      .option('--no-lint', 'Skip linting setup')
+      .option('--eslint', 'Deprecated, use --lint')
+      .option('--no-eslint', 'Deprecated, use --no-lint')
       .option('--format', 'Set up formatting with bun fmt')
       .option('--no-format', 'Skip formatting setup')
       .option('--prettier', 'Deprecated, use --format')
       .option('--no-prettier', 'Deprecated, use --no-format')
       .option('--skip-install', 'Skip dependency installation (useful for monorepos)')
       .action(async (projectName, options, command: Command) => {
-        const format = this.formatFlag(options, command);
+        const lint = this.deprecatedFlag(
+          options.lint,
+          options.eslint,
+          'lint',
+          'eslint',
+          'linting is done by bun lint',
+          command,
+        );
+        const format = this.deprecatedFlag(
+          options.format,
+          options.prettier,
+          'format',
+          'prettier',
+          'formatting is done by bun fmt',
+          command,
+        );
         const spinner = ora('Creating asena project...');
 
         try {
           // If no argument provided or '.' provided, create in current folder
           const currentFolder = !projectName || projectName === '.';
 
-          await this.create(currentFolder, spinner, runningCliVersion(command), { ...options, format }, projectName);
+          await this.create(
+            currentFolder,
+            spinner,
+            runningCliVersion(command),
+            { ...options, lint, format },
+            projectName,
+          );
 
           console.log('\x1b[32m%s\x1b[0m', '\nAsena project created.');
 
@@ -82,21 +105,28 @@ export class Create implements BaseCommand {
       });
   }
 
-  private formatFlag({ format, prettier }: { format?: boolean; prettier?: boolean }, command: Command) {
-    if (prettier === undefined) return format;
+  private deprecatedFlag(
+    value: boolean | undefined,
+    aliasValue: boolean | undefined,
+    flag: string,
+    alias: string,
+    note: string,
+    command: Command,
+  ) {
+    if (aliasValue === undefined) return value;
 
-    const alias = prettier ? '--prettier' : '--no-prettier';
-    const replacement = prettier ? '--format' : '--no-format';
+    const aliasFlag = aliasValue ? `--${alias}` : `--no-${alias}`;
+    const replacement = aliasValue ? `--${flag}` : `--no-${flag}`;
 
-    if (format !== undefined && format !== prettier) {
+    if (value !== undefined && value !== aliasValue) {
       command.error(
-        `error: ${format ? '--format' : '--no-format'} and ${alias} disagree (${alias} is a deprecated alias of ${replacement})`,
+        `error: ${value ? `--${flag}` : `--no-${flag}`} and ${aliasFlag} disagree (${aliasFlag} is a deprecated alias of ${replacement})`,
       );
     }
 
-    console.warn(`${alias} is deprecated, use ${replacement} (formatting is done by bun fmt)`);
+    console.warn(`${aliasFlag} is deprecated, use ${replacement} (${note})`);
 
-    return prettier;
+    return aliasValue;
   }
 
   private async create(currentFolder: boolean, spinner: Ora, cliVersion: string, options?: any, projectName?: string) {
@@ -113,7 +143,7 @@ export class Create implements BaseCommand {
 
     const projectPath = currentFolder ? process.cwd() : path.resolve(process.cwd(), this.preference.projectName);
 
-    if (this.preference.format) await this.createFormatConfig(projectPath);
+    if (this.preference.format || this.preference.lint) await this.createBunfigConfig(projectPath);
 
     await this.createPackageJson(projectPath, skipInstall);
 
@@ -128,8 +158,6 @@ export class Create implements BaseCommand {
     if (!skipInstall) {
       await this.installPackages();
     }
-
-    if (this.preference.eslint) await this.createEslintConfig();
 
     await this.createTsConfig();
 
@@ -200,13 +228,13 @@ export class Create implements BaseCommand {
       start: 'bun src/index.ts',
       build: 'asena build',
       'start:prod': 'bun run dist/index.asena.js',
-      typecheck: 'tsc --noEmit',
+      typecheck: 'bun check --no-script -p tsconfig.json',
     };
 
-    // Add ESLint scripts if enabled
-    if (this.preference.eslint) {
-      scripts['lint'] = 'eslint .';
-      scripts['lint:fix'] = 'eslint . --fix';
+    // --no-script stops the lint script from shadowing Bun's built-in `bun lint`
+    if (this.preference.lint) {
+      scripts['lint'] = 'bun lint --no-script';
+      scripts['lint:fix'] = 'bun lint --no-script --fix';
     }
 
     // --no-config stops bun fmt from reading a Prettier config in a parent directory; [fmt] still applies
@@ -216,7 +244,7 @@ export class Create implements BaseCommand {
     }
 
     // Add combined check scripts if both are enabled
-    if (this.preference.eslint && this.preference.format) {
+    if (this.preference.lint && this.preference.format) {
       scripts['check'] = 'bun run lint && bun run format:check';
       scripts['check:fix'] = 'bun run lint:fix && bun run format';
     }
@@ -245,108 +273,42 @@ export class Create implements BaseCommand {
     }
   }
 
-  private getEslintConfig(): string {
-    const useFormat = this.preference.format;
-
-    return `// @ts-check
-const eslint = require('@eslint/js');
-const tseslint = require('typescript-eslint');
-${useFormat ? "const eslintConfigPrettier = require('eslint-config-prettier');" : ''}
-
-module.exports = tseslint.config(
-  // ESLint recommended rules
-  eslint.configs.recommended,
-
-  // TypeScript ESLint recommended rules
-  ...tseslint.configs.recommendedTypeChecked,
-  ...tseslint.configs.stylisticTypeChecked,
-${useFormat ? '\n  // Turn off the rules that conflict with bun fmt\n  eslintConfigPrettier,\n' : ''}
-  // Global ignores
-  {
-    ignores: [
-      'dist/**',
-      'node_modules/**',
-      '*.js',
-      '*.mjs',
-      'test/**',
-      '**/*.test.ts',
-      '**/*.spec.ts',
-      'eslint.config.cjs',
-      '*.md',
-    ],
-  },
-
-  // Base configuration
-  {
-    languageOptions: {
-      parserOptions: {
-        projectService: {
-          allowDefaultProject: ['*.js', '*.mjs', '*.cjs'],
-        },
-        tsconfigRootDir: __dirname,
-      },
-    },
-  },
-
-  // Custom rules
-  {
-    rules: {
-      // TypeScript rules
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
-      '@typescript-eslint/method-signature-style': 'off',
-
-      // Relax some strict TypeScript rules for decorator metadata
-      '@typescript-eslint/no-unsafe-assignment': 'off',
-      '@typescript-eslint/no-unsafe-member-access': 'off',
-      '@typescript-eslint/no-unsafe-call': 'off',
-      '@typescript-eslint/no-unsafe-return': 'off',
-      '@typescript-eslint/no-unsafe-argument': 'off',
-      '@typescript-eslint/no-explicit-any': 'warn',
-      '@typescript-eslint/no-unsafe-function-type': 'off',
-
-      // Allow empty interfaces (common in TypeScript patterns)
-      '@typescript-eslint/no-empty-interface': 'off',
-
-      // Allow require() in specific cases (Bun compatibility)
-      '@typescript-eslint/no-require-imports': 'off',
-
-      // Allow any in union types (common in adapter interfaces)
-      '@typescript-eslint/no-redundant-type-constituents': 'off',
-
-      // Allow index signatures (common in dynamic interfaces)
-      '@typescript-eslint/consistent-indexed-object-style': 'off',
-
-      // Allow async functions without await (common in interface implementations)
-      '@typescript-eslint/require-await': 'off',
-
-      // Allow flexible generic constructors
-      '@typescript-eslint/consistent-generic-constructors': 'off',
-    },
-  },
-);
-`;
-  }
-
-  private async createEslintConfig() {
-    const eslintConfig = this.getEslintConfig();
-
-    await Bun.write(process.cwd() + '/eslint.config.cjs', eslintConfig);
-  }
-
-  private async createFormatConfig(projectPath: string) {
+  private async createBunfigConfig(projectPath: string) {
     const bunfigPath = path.join(projectPath, 'bunfig.toml');
     const bunfig = Bun.file(bunfigPath);
     const existing = (await bunfig.exists()) ? await bunfig.text() : '';
+    const sections = [this.preference.format ? BUNFIG_FMT : '', this.preference.lint ? BUNFIG_LINT : ''].filter(
+      Boolean,
+    );
 
     if (!existing.trim()) {
-      await Bun.write(bunfigPath, BUNFIG_FMT);
+      await Bun.write(bunfigPath, sections.join('\n'));
 
       return;
     }
 
-    const { text, kept } = this.mergeFmtTable(existing, bunfigPath);
+    let settings: object;
+
+    try {
+      settings = Bun.TOML.parse(existing);
+    } catch (error) {
+      throw new Error(`${bunfigPath} is not valid TOML: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    let text = existing;
+    let kept: string[] = [];
+
+    if (this.preference.format) {
+      ({ text, kept } = this.mergeFmtTable(existing, bunfigPath, settings));
+    }
+
+    if (this.preference.lint && !('lint' in settings)) {
+      text = `${text.trimEnd()}\n\n${BUNFIG_LINT}`;
+    }
 
     await Bun.write(bunfigPath, text);
+
+    if (!this.preference.format) return;
 
     // The kept text has its own layout, which format:check would report. --no-script and --ignore-path keep a fmt
     // script or an ignore file already in the directory from skipping it; asena create replaces .gitignore later.
@@ -371,15 +333,7 @@ ${useFormat ? '\n  // Turn off the rules that conflict with bun fmt\n  eslintCon
     }
   }
 
-  private mergeFmtTable(existing: string, bunfigPath: string): { text: string; kept: string[] } {
-    let settings: object;
-
-    try {
-      settings = Bun.TOML.parse(existing);
-    } catch (error) {
-      throw new Error(`${bunfigPath} is not valid TOML: ${error instanceof Error ? error.message : String(error)}`);
-    }
-
+  private mergeFmtTable(existing: string, bunfigPath: string, settings: object): { text: string; kept: string[] } {
     if (!('fmt' in settings)) return { text: `${existing.trimEnd()}\n\n${BUNFIG_FMT}`, kept: [] };
 
     const keys = Object.keys(SCAFFOLD_FMT);
@@ -428,7 +382,7 @@ ${useFormat ? '\n  // Turn off the rules that conflict with bun fmt\n  eslintCon
       options &&
       (options.adapter !== undefined ||
         options.logger !== undefined ||
-        options.eslint !== undefined ||
+        options.lint !== undefined ||
         options.format !== undefined);
 
     // If CLI options provided, use them for non-interactive mode
@@ -442,7 +396,7 @@ ${useFormat ? '\n  // Turn off the rules that conflict with bun fmt\n  eslintCon
         projectName: projectName || 'AsenaProject',
         adapter: options.adapter || 'hono',
         logger: options.logger !== undefined ? options.logger : true,
-        eslint: options.eslint !== undefined ? options.eslint : true,
+        lint: options.lint !== undefined ? options.lint : true,
         format: options.format !== undefined ? options.format : true,
       };
     }
@@ -481,14 +435,8 @@ ${useFormat ? '\n  // Turn off the rules that conflict with bun fmt\n  eslintCon
       },
       {
         type: 'confirm',
-        name: 'eslint',
-        message: 'Do you want to setup ESLint?[Yes by default]',
-        default: true,
-      },
-      {
-        type: 'confirm',
-        name: 'format',
-        message: 'Set up formatting (bun fmt)?',
+        name: 'lintAndFormat',
+        message: 'Set up lint & format (bun)?',
         default: true,
       },
     );
@@ -499,8 +447,8 @@ ${useFormat ? '\n  // Turn off the rules that conflict with bun fmt\n  eslintCon
       projectName: projectName || answers.projectName || 'myApp',
       adapter: answers.adapter,
       logger: answers.logger,
-      eslint: answers.eslint,
-      format: answers.format,
+      lint: answers.lintAndFormat,
+      format: answers.lintAndFormat,
     };
   }
 }

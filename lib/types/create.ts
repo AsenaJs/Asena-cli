@@ -4,6 +4,6 @@ export interface ProjectSetupOptions {
   projectName: string;
   adapter: AdapterType;
   logger: boolean;
-  eslint: boolean;
+  lint: boolean;
   format: boolean;
 }
